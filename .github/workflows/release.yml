@@ -1,0 +1,83 @@
+name: release
+
+# A `v*` tag publishes the terminal app for each platform. The app downloads
+# the skills from the latest `main` at run time, so changing a skill needs no
+# release. Run it by hand to build the packages without publishing them.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  NSH_VERSION: v0.9.0
+
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            name: macos-arm64
+          - os: ubuntu-24.04
+            name: linux-x86_64
+          - os: ubuntu-24.04-arm
+            name: linux-arm64
+          - os: windows-latest
+            name: windows-x86_64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: GTK (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libgtk-4-dev clang
+      - name: Install nsh
+        if: runner.os != 'Windows'
+        run: |
+          curl -fsSL https://nsh.dev/install.sh | sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Install nsh (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          irm https://nsh.dev/install.ps1 | iex
+          "$env:LOCALAPPDATA\nsh\bin" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+      - name: Version
+        id: version
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            echo "value=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+          else
+            echo "value=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Package
+        shell: bash
+        run: nsh package --target tui --app-version "${{ steps.version.outputs.value }}" -o dist
+      - name: Name the archive
+        shell: bash
+        run: |
+          archive=$(ls dist/*.tar.gz | head -1)
+          mv "$archive" "dist/oh-my-rules-${{ steps.version.outputs.value }}-${{ matrix.name }}.tar.gz"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: oh-my-rules-${{ matrix.name }}
+          path: dist/oh-my-rules-*.tar.gz
+
+  publish:
+    needs: package
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*.tar.gz
+          generate_release_notes: true

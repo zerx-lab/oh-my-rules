@@ -1,0 +1,18 @@
+{
+  "cssVars": {
+    "light": {
+      "background": "#fbfcfe", "foreground": "#172436",
+      "muted": "#eef2f6", "muted-foreground": "#536477", "border": "#bbc9d5",
+      "primary": "#006b83", "primary-foreground": "#ffffff", "ring": "#007c96",
+      "accent": "#d6eef2", "accent-foreground": "#064958",
+      "success": "#08724e", "warning": "#915300", "destructive": "#b22c42"
+    },
+    "dark": {
+      "background": "#10161f", "foreground": "#e1ebf5",
+      "muted": "#1b2532", "muted-foreground": "#9aafc4", "border": "#415366",
+      "primary": "#63d5e5", "primary-foreground": "#09212b", "ring": "#63d5e5",
+      "accent": "#183b47", "accent-foreground": "#bceef6",
+      "success": "#67d3a4", "warning": "#f6c268", "destructive": "#ff8996"
+    }
+  }
+}

@@ -1,0 +1,9 @@
+{
+  "name": "oh-my-rules",
+  "id": "io.github.zerxlab.ohmyrules",
+  "version": "0.1.0",
+  "build": 1,
+  "rust": ".",
+  "root": "App",
+  "theme": "theme.json"
+}
