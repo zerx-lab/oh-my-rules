@@ -76,6 +76,9 @@ pub struct Skill {
     pub invalid: bool,
     /// One state per target of the scan, the shared copy first.
     pub states: Vec<Status>,
+    /// How many of `states` are the shared copy and its links; the rest are
+    /// [`Kind::Former`] directories.
+    installs: usize,
     digest: String,
 }
 
@@ -84,6 +87,16 @@ impl Skill {
         term.is_empty()
             || self.name.to_lowercase().contains(term)
             || self.description.to_lowercase().contains(term)
+    }
+
+    /// The states of the shared copy and its links.
+    pub fn installs(&self) -> &[Status] {
+        &self.states[..self.installs]
+    }
+
+    /// The states of the [`Kind::Former`] directories.
+    pub fn leftovers(&self) -> &[Status] {
+        &self.states[self.installs..]
     }
 
     pub fn allows(&self, action: Action) -> bool {
@@ -129,6 +142,10 @@ pub struct Agent {
     /// The agent's own skills directory, where it gets a link; `None` when
     /// it reads `~/.agents/skills` itself.
     link: Option<Location>,
+    /// For an agent that reads `~/.agents/skills`, the directory of its own
+    /// that it reads as well, where an earlier version of this tool put
+    /// copies: those are removed, as the agent would load the skill twice.
+    former: Option<Location>,
     /// Paths whose presence means the agent is installed.
     markers: &'static [Location],
 }
@@ -137,6 +154,18 @@ const fn shared(name: &'static str, markers: &'static [Location]) -> Agent {
     Agent {
         name,
         link: None,
+        former: None,
+        markers,
+    }
+}
+
+/// An agent that reads `~/.agents/skills` and also `former`, its own
+/// directory, where earlier versions of this tool installed.
+const fn moved(name: &'static str, former: Location, markers: &'static [Location]) -> Agent {
+    Agent {
+        name,
+        link: None,
+        former: Some(former),
         markers,
     }
 }
@@ -145,6 +174,7 @@ const fn linked(name: &'static str, dir: Location, markers: &'static [Location])
     Agent {
         name,
         link: Some(dir),
+        former: None,
         markers,
     }
 }
@@ -156,10 +186,10 @@ pub const AGENTS: &[Agent] = &[
         &[env_home("CLAUDE_CONFIG_DIR", ".claude", "")],
     ),
     shared("Codex", &[env_home("CODEX_HOME", ".codex", "")]),
-    shared("omp", &[home(".omp")]),
+    moved("omp", home(".omp/agent/skills"), &[home(".omp")]),
     shared("Pi", &[home(".pi/agent")]),
-    shared("OpenCode", &[config("opencode")]),
-    shared("Gemini CLI", &[home(".gemini")]),
+    moved("OpenCode", config("opencode/skills"), &[config("opencode")]),
+    moved("Gemini CLI", home(".gemini/skills"), &[home(".gemini")]),
     linked(
         "Antigravity",
         home(".gemini/config/skills"),
@@ -171,9 +201,9 @@ pub const AGENTS: &[Agent] = &[
             home(".gemini/config/config.json"),
         ],
     ),
-    shared("Cursor", &[home(".cursor")]),
-    shared("GitHub Copilot", &[home(".copilot")]),
-    shared("Amp", &[config("amp")]),
+    moved("Cursor", home(".cursor/skills"), &[home(".cursor")]),
+    moved("GitHub Copilot", home(".copilot/skills"), &[home(".copilot")]),
+    moved("Amp", config("agents/skills"), &[config("amp")]),
     linked(
         "Windsurf",
         home(".codeium/windsurf/skills"),
@@ -181,8 +211,8 @@ pub const AGENTS: &[Agent] = &[
     ),
     shared("Cline", &[home(".cline")]),
     linked("Roo Code", home(".roo/skills"), &[home(".roo")]),
-    shared("Kilo Code", &[home(".kilo"), home(".kilocode")]),
-    shared("Droid", &[home(".factory")]),
+    moved("Kilo Code", home(".kilo/skills"), &[home(".kilo"), home(".kilocode")]),
+    moved("Droid", home(".factory/skills"), &[home(".factory")]),
     linked("Kiro CLI", home(".kiro/skills"), &[home(".kiro")]),
     linked("Qwen Code", home(".qwen/skills"), &[home(".qwen")]),
     shared("Kimi Code CLI", &[home(".kimi-code"), home(".kimi")]),
@@ -193,7 +223,7 @@ pub const AGENTS: &[Agent] = &[
     linked("Lingma", home(".lingma/skills"), &[home(".lingma")]),
     linked("iFlow CLI", home(".iflow/skills"), &[home(".iflow")]),
     linked("Augment", home(".augment/skills"), &[home(".augment")]),
-    shared("Goose", &[config("goose")]),
+    moved("Goose", config("goose/skills"), &[config("goose")]),
     linked(
         "Crush",
         home(".config/crush/skills"),
@@ -275,25 +305,42 @@ pub struct Place {
     pub dir: PathBuf,
     /// The agent gets links in `dir`; otherwise `dir` is the shared one.
     pub linked: bool,
+    /// See [`Agent::former`].
+    former: Option<PathBuf>,
     pub detected: bool,
 }
 
-/// A skills directory and the selected agents that load it. The first
-/// target of a list is always the shared directory.
+/// What a target directory holds for each skill.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Kind {
+    /// `~/.agents/skills`, the one real copy.
+    Store,
+    /// An agent's directory, with links to the real copy.
+    Link,
+    /// An agent's directory that should hold nothing of this tool's: an
+    /// earlier version's copy there is removed on install, update or
+    /// removal.
+    Former,
+}
+
+/// A skills directory and the selected agents that load it. A list holds
+/// the shared directory first, then the [`Kind::Link`] targets, then the
+/// [`Kind::Former`] ones.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Target {
     pub dir: PathBuf,
     pub agents: Vec<usize>,
-    pub link: bool,
+    pub kind: Kind,
 }
 
 impl Target {
     pub fn label(&self) -> String {
         let names: Vec<_> = self.agents.iter().map(|&i| AGENTS[i].name).collect();
-        match (self.link, names.is_empty()) {
-            (true, _) => names.join("、"),
-            (false, true) => "共享副本".to_owned(),
-            (false, false) => format!("共享副本 · {}", names.join("、")),
+        match (self.kind, names.is_empty()) {
+            (Kind::Link, _) => names.join("、"),
+            (Kind::Former, _) => format!("旧版副本 · {}", names.join("、")),
+            (Kind::Store, true) => "共享副本".to_owned(),
+            (Kind::Store, false) => format!("共享副本 · {}", names.join("、")),
         }
     }
 }
@@ -338,6 +385,7 @@ impl Catalog {
             .map(|agent| Place {
                 dir: agent.link.map_or_else(|| store.clone(), resolve),
                 linked: agent.link.is_some(),
+                former: agent.former.map(resolve),
                 detected: agent.markers.iter().any(|m| resolve(*m).exists()),
             })
             .collect();
@@ -363,26 +411,35 @@ impl Catalog {
     }
 
     /// The shared directory, with the selected agents that read it, then
-    /// the distinct directories of the selected agents that need links.
+    /// the distinct directories of the selected agents that need links,
+    /// then the selected agents' former directories.
     pub fn targets(&self, selection: Selection) -> Vec<Target> {
         let mut targets = vec![Target {
             dir: self.store.clone(),
             agents: Vec::new(),
-            link: false,
+            kind: Kind::Store,
         }];
+        let mut formers: Vec<Target> = Vec::new();
+        let add = |list: &mut Vec<Target>, dir: &Path, i, kind| {
+            match list.iter_mut().find(|t| t.dir == dir) {
+                Some(target) => target.agents.push(i),
+                None => list.push(Target {
+                    dir: dir.to_owned(),
+                    agents: vec![i],
+                    kind,
+                }),
+            }
+        };
         for (i, place) in self.places.iter().enumerate() {
             if !selection.has(i) {
                 continue;
             }
-            match targets.iter_mut().find(|t| t.dir == place.dir) {
-                Some(target) => target.agents.push(i),
-                None => targets.push(Target {
-                    dir: place.dir.clone(),
-                    agents: vec![i],
-                    link: true,
-                }),
+            add(&mut targets, &place.dir, i, Kind::Link);
+            if let Some(dir) = &place.former {
+                add(&mut formers, dir, i, Kind::Former);
             }
         }
+        targets.append(&mut formers);
         targets
     }
 
@@ -410,6 +467,7 @@ impl Catalog {
                 description: format!("{err:#}"),
                 invalid: true,
                 states: Vec::new(),
+                installs: 0,
                 digest: String::new(),
             });
             skills.push(Arc::new(skill));
@@ -447,9 +505,10 @@ impl Catalog {
         let store = self.store.join(name);
         let states = targets
             .iter()
-            .map(|t| match t.link {
-                false => self.status(&t.dir.join(name), &digest),
-                true => self.link_status(&t.dir.join(name), &store),
+            .map(|t| match t.kind {
+                Kind::Store => self.status(&t.dir.join(name), &digest),
+                Kind::Link => self.link_status(&t.dir.join(name), &store),
+                Kind::Former => self.former_status(&t.dir.join(name)),
             })
             .collect::<Result<_>>()?;
         Ok(Skill {
@@ -457,6 +516,7 @@ impl Catalog {
             description: meta.description,
             invalid: false,
             states,
+            installs: targets.iter().filter(|t| t.kind != Kind::Former).count(),
             digest,
         })
     }
@@ -530,13 +590,30 @@ impl Catalog {
         }
     }
 
+    /// The state of a directory that should not hold the skill: `Update`
+    /// for an earlier version's copy of it, which is to go.
+    fn former_status(&self, dest: &Path) -> Result<Status> {
+        if let Some(status) = self.walk(dest.parent().unwrap())? {
+            return Ok(status);
+        }
+        match dest.symlink_metadata() {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Status::Available),
+            Err(e) => Err(e.into()),
+            Ok(meta) if meta.is_dir() => Self::copy_status(dest, None),
+            Ok(_) => Ok(Status::External),
+        }
+    }
+
     /// Runs `action` in each target whose state allows it, going on past a
     /// failed one: the shared copy first, its links after; for removal the
-    /// links first, every agent's included, so none is left dangling.
-    /// Returns how many copies and links changed.
+    /// links first, every agent's included, so none is left dangling. An
+    /// earlier version's copy in a [`Kind::Former`] directory goes once the
+    /// shared copy is in place, or on removal. Returns how many copies and
+    /// links changed.
     pub fn apply(&self, skill: &Skill, targets: &[Target], action: Action) -> Result<usize> {
         ensure!(
-            skill.states.len() == targets.len() && targets.first().is_some_and(|t| !t.link),
+            skill.states.len() == targets.len()
+                && targets.first().is_some_and(|t| t.kind == Kind::Store),
             "安装目标已变化，请刷新后重试"
         );
         let store = self.store.join(&skill.name);
@@ -555,12 +632,13 @@ impl Catalog {
                 .status(&store, &skill.digest)
                 .is_ok_and(|s| matches!(s, Status::Installed | Status::Update));
         for (target, state) in targets[1..].iter().zip(&skill.states[1..]) {
-            if !state.allows(action) {
-                continue;
-            }
-            let result = match ready {
-                true => self.link_at(&target.dir.join(&skill.name), &store, action),
-                false => Err(anyhow::anyhow!("共享副本未安装或不受本工具管理")),
+            let dest = target.dir.join(&skill.name);
+            let result = match target.kind {
+                Kind::Former if *state != Status::Update => continue,
+                Kind::Former if ready => self.drop_copy(&dest),
+                _ if !state.allows(action) => continue,
+                _ if ready => self.link_at(&dest, &store, action),
+                _ => Err(anyhow::anyhow!("共享副本未安装或不受本工具管理")),
             };
             record(target.label(), result);
         }
@@ -632,6 +710,20 @@ impl Catalog {
             }
             return Err(error.into());
         }
+        work.close()?;
+        Ok(())
+    }
+
+    /// Removes an earlier version's copy from a [`Kind::Former`] directory.
+    fn drop_copy(&self, dest: &Path) -> Result<()> {
+        ensure!(
+            self.former_status(dest)? == Status::Update,
+            "安装位置已变化，请刷新后重试"
+        );
+        let work = tempfile::Builder::new()
+            .prefix(".oh-my-rules-")
+            .tempdir_in(dest.parent().unwrap())?;
+        fs::rename(dest, work.path().join("old"))?;
         work.close()?;
         Ok(())
     }
@@ -837,20 +929,23 @@ mod tests {
                 home.join(".agents/skills"),
                 home.join(".claude/skills"),
                 home.join(".codeium/windsurf/skills"),
+                home.join(".omp/agent/skills"),
             ]
         );
         assert_eq!(targets[0].label(), "共享副本 · Codex、omp、Pi");
+        assert_eq!(targets[3].label(), "旧版副本 · omp");
 
         let skill = &cat.scan(&targets)?[0];
+        assert_eq!(skill.installs().len(), 3);
         assert_eq!(cat.apply(skill, &targets, Action::Install)?, 3);
         let store = dirs[0].join("sample");
-        for dir in &dirs[1..] {
+        for dir in &dirs[1..3] {
             assert!(points_to(&dir.join("sample"), &store));
             assert!(dir.join("sample/SKILL.md").is_file());
         }
         assert_eq!(
             state(&cat, &targets)?,
-            [Status::Installed, Status::Linked, Status::Linked]
+            [Status::Installed, Status::Linked, Status::Linked, Status::Available]
         );
 
         // An update rewrites the one copy; the links follow it.
@@ -858,7 +953,7 @@ mod tests {
         let skill = &cat.scan(&targets)?[0];
         assert_eq!(
             skill.states,
-            [Status::Update, Status::Linked, Status::Linked]
+            [Status::Update, Status::Linked, Status::Linked, Status::Available]
         );
         assert_eq!(cat.apply(skill, &targets, Action::Update)?, 1);
         assert_eq!(
@@ -875,6 +970,56 @@ mod tests {
         }
         // States from another selection are refused, not misapplied.
         assert!(cat.apply(skill, &targets, Action::Remove).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn removes_earlier_copies_from_agents_that_read_the_shared_directory() -> Result<()> {
+        let (_dir, cat) = fixture()?;
+        let targets = cat.targets(pick(&["omp", "Cursor", "Gemini CLI"]));
+        assert_eq!(
+            targets.iter().map(|t| t.kind).collect::<Vec<_>>(),
+            [Kind::Store, Kind::Former, Kind::Former, Kind::Former]
+        );
+        let omp = targets[1].dir.join("sample");
+        let cursor = targets[2].dir.join("sample");
+        let gemini = targets[3].dir.join("sample");
+        // omp and Cursor have copies an earlier version installed, Cursor's
+        // edited since; Gemini a directory of its own.
+        let skill = &cat.scan(&targets)?[0];
+        cat.apply_at(&omp, skill, Action::Install)?;
+        cat.apply_at(&cursor, skill, Action::Install)?;
+        fs::write(cursor.join("notes"), "keep")?;
+        fs::create_dir_all(&gemini)?;
+        let skill = &cat.scan(&targets)?[0];
+        assert_eq!(skill.installs(), [Status::Available]);
+        assert_eq!(
+            skill.leftovers(),
+            [Status::Update, Status::Modified, Status::External]
+        );
+
+        // Installing the shared copy takes the unchanged earlier copy away.
+        assert_eq!(cat.apply(skill, &targets, Action::Install)?, 2);
+        assert!(!omp.exists() && omp.parent().unwrap().is_dir());
+        assert_eq!(fs::read_to_string(cursor.join("notes"))?, "keep");
+        assert!(gemini.is_dir());
+        let skill = &cat.scan(&targets)?[0];
+        assert_eq!(
+            skill.states,
+            [Status::Installed, Status::Available, Status::Modified, Status::External]
+        );
+        assert!(!skill.allows(Action::Update));
+
+        // A copy that turns up after the install goes with an update or a removal.
+        cat.apply_at(&omp, skill, Action::Install)?;
+        let skill = &cat.scan(&targets)?[0];
+        assert!(skill.allows(Action::Update));
+        assert_eq!(cat.apply(skill, &targets, Action::Update)?, 1);
+        assert!(!omp.exists());
+        cat.apply_at(&omp, skill, Action::Install)?;
+        assert_eq!(cat.apply(&cat.scan(&targets)?[0], &targets, Action::Remove)?, 2);
+        assert!(!omp.exists() && !cat.store.join("sample").exists());
+        assert_eq!(fs::read_to_string(cursor.join("notes"))?, "keep");
         Ok(())
     }
 

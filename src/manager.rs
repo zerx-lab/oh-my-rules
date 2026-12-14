@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use nsh_core::{prelude::*, storage::Storage};
 
-use crate::catalog::{AGENTS, Action, Catalog, Selection, Skill, Status, Target};
+use crate::catalog::{AGENTS, Action, Catalog, Kind, Selection, Skill, Status, Target};
 use crate::ui::{self, Tone, theme};
 
 #[derive(Clone, Copy, PartialEq)]
@@ -16,8 +16,8 @@ impl Filter {
     fn matches(self, skill: &Skill) -> bool {
         match self {
             Self::All => true,
-            Self::Installed => skill.states.iter().any(|s| s.managed()),
-            Self::Updates => skill.states.contains(&Status::Update),
+            Self::Installed => skill.installs().iter().any(|s| s.managed()),
+            Self::Updates => skill.allows(Action::Update),
         }
     }
 }
@@ -37,14 +37,18 @@ impl Status {
 
 /// A skill's state across the targets, for its row and heading.
 fn summary(skill: &Skill) -> (SharedString, Tone) {
-    let has = |status| skill.states.contains(&status);
-    let total = skill.states.len();
-    let managed = skill.states.iter().filter(|s| s.managed()).count();
+    let installs = skill.installs();
+    let has = |status| installs.contains(&status);
+    let total = installs.len();
+    let managed = installs.iter().filter(|s| s.managed()).count();
+    let leftover = skill.leftovers().contains(&Status::Update);
     if skill.invalid {
         ("异常".into(), Tone::Danger)
     } else if total == 0 {
         ("未选 Agent".into(), Tone::Muted)
-    } else if has(Status::Update) {
+    } else if leftover && managed == 0 {
+        ("旧版副本".into(), Tone::Warning)
+    } else if has(Status::Update) || leftover {
         ("可更新".into(), Tone::Warning)
     } else if has(Status::Modified) {
         ("已修改".into(), Tone::Warning)
@@ -617,14 +621,23 @@ fn details(m: Manager, skill: Arc<Skill>) -> impl IntoElement {
                     .child((!skill.invalid).then(|| {
                         view()
                             .gap_1()
-                            .child(ui::caption(format!("安装位置 · {} 处", targets.len())))
+                            .child(ui::caption(format!(
+                                "安装位置 · {} 处",
+                                skill.installs().len()
+                            )))
                             .child(
                                 targets
                                     .is_empty()
                                     .then(|| text("尚未选择 Agent，按 F3 选择")),
                             )
-                            .children(targets.iter().zip(&skill.states).map(|(target, state)| {
-                                let (label, tone) = state.badge();
+                            // A former directory shows only when it holds the skill.
+                            .children(targets.iter().zip(&skill.states).filter(|(target, state)| {
+                                target.kind != Kind::Former || **state != Status::Available
+                            }).map(|(target, state)| {
+                                let (label, tone) = match (target.kind, state) {
+                                    (Kind::Former, Status::Update) => ("将删除", Tone::Warning),
+                                    _ => state.badge(),
+                                };
                                 view()
                                     .child(
                                         view()
@@ -667,7 +680,9 @@ fn details(m: Manager, skill: Arc<Skill>) -> impl IntoElement {
                             ui::action(label, tone, m.busy, move || m.run(action))
                         }),
                 )
-                .child(if has(Status::Modified) {
+                .child(if skill.leftovers().contains(&Status::Update) {
+                    Some(ui::caption("旧版装在 Agent 自有目录的副本会在安装或更新后删除"))
+                } else if has(Status::Modified) {
                     Some(ui::caption("有本地改动的副本不会更新或卸载"))
                 } else if has(Status::External) {
                     Some(ui::caption("同名路径已存在的位置会跳过"))
