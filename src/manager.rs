@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use nsh_core::prelude::*;
+use nsh_core::{prelude::*, storage::Storage};
 
 use crate::catalog::{AGENTS, Action, Catalog, Selection, Skill, Status, Target};
 use crate::ui::{self, Tone, theme};
@@ -59,6 +59,9 @@ fn summary(skill: &Skill) -> (SharedString, Tone) {
     }
 }
 
+/// The storage key of the picked agents, as [`Selection::names`] writes them.
+const CHOSEN: &str = "agents";
+
 #[derive(Clone, Copy)]
 struct Manager {
     owner: Owner,
@@ -105,7 +108,11 @@ impl Manager {
         });
         Self {
             owner: Owner::current(),
-            chosen: signal(catalog.detected()),
+            // The agents picked last time; the ones on this machine at first.
+            chosen: signal(
+                Storage::get_item(CHOSEN)
+                    .map_or_else(|| catalog.detected(), |names| Selection::parse(&names)),
+            ),
             catalog: signal(Arc::new(catalog)),
             targets: signal((Selection::default(), Vec::new().into())),
             picking: signal(false),
@@ -131,13 +138,17 @@ impl Manager {
         self.sync();
     }
 
-    /// Rescans when the picked agents differ from the scanned ones.
+    /// Remembers the picked agents and rescans when they differ from the
+    /// scanned ones.
     fn sync(self) {
-        if !self.picking.get_untracked()
-            && self.chosen.get_untracked() != self.targets.with_untracked(|t| t.0)
-        {
-            self.start(Action::Refresh, false);
+        let chosen = self.chosen.get_untracked();
+        if self.picking.get_untracked() || chosen == self.targets.with_untracked(|t| t.0) {
+            return;
         }
+        if let Err(error) = Storage::set_item(CHOSEN, chosen.names()) {
+            log::warn!("cannot remember the agents: {error:?}");
+        }
+        self.start(Action::Refresh, false);
     }
 
     fn chosen_names(self) -> String {

@@ -249,6 +249,24 @@ impl Selection {
     pub fn len(self) -> usize {
         self.0.count_ones() as usize
     }
+
+    /// The selected agents' names, one per line: stable when agents are
+    /// added or reordered.
+    pub fn names(self) -> String {
+        let names: Vec<_> = (AGENTS.iter().enumerate())
+            .filter(|(i, _)| self.has(*i))
+            .map(|(_, a)| a.name)
+            .collect();
+        names.join("\n")
+    }
+
+    /// The agents named in `text`, as [`Selection::names`] writes it;
+    /// names no agent has are left out.
+    pub fn parse(text: &str) -> Self {
+        text.lines()
+            .filter_map(|name| AGENTS.iter().position(|a| a.name == name))
+            .fold(Self::default(), |s, i| s.with(i, true))
+    }
 }
 
 /// An agent's skills directory on this machine.
@@ -755,6 +773,15 @@ mod tests {
         )?;
         fs::write(skill.join("template/.agents/seed"), "one")?;
         Ok((dir, catalog))
+    }
+
+    #[test]
+    fn selection_round_trips_by_name() {
+        let chosen = pick(&["Claude Code", "omp", "Zed"]);
+        assert_eq!(chosen.names(), "Claude Code\nomp\nZed");
+        assert_eq!(Selection::parse(&chosen.names()), chosen);
+        assert_eq!(Selection::parse("Zed\nNo Such Agent\n"), pick(&["Zed"]));
+        assert_eq!(Selection::parse(""), Selection::default());
     }
 
     fn pick(names: &[&str]) -> Selection {

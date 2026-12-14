@@ -27,8 +27,16 @@ test("picking agents adds and drops their install locations", async () => {
   };
   await toggle();
   await app.waitUntil(() => app.shows(claude) !== before);
+  expect(app.storage().agents.split("\n").includes("Claude Code")).toBe(!before);
   await toggle();
   await app.waitUntil(() => app.shows(claude) === before);
+  expect(app.storage().agents.split("\n").includes("Claude Code")).toBe(before);
+});
+
+test("the agents picked last time are picked again", async () => {
+  const app = await open(".", { width: 800, height: 384, storage: { agents: "Claude Code" } });
+  await app.waitFor("id:detail >> text:/[.]claude[\\\\/]skills[\\\\/]init-memory$/");
+  expect(app.shows("id:detail >> text:安装位置 · 2 处")).toBe(true);
 });
 
 test("compact terminal stacks the list above the selected skill", async () => {
