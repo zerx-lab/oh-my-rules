@@ -697,8 +697,11 @@ fn points_to(link: &Path, target: &Path) -> bool {
 
 #[cfg(windows)]
 fn points_to(link: &Path, target: &Path) -> bool {
-    // Junction targets come back as verbatim paths (`\\?\C:\...`).
+    // A junction keeps its target as `GetFullPathNameW` gave it (separators
+    // as `\`), which `path::absolute` calls too; it may come back verbatim
+    // (`\\?\C:\...`).
     let plain = |path: &Path| {
+        let path = std::path::absolute(path).unwrap_or_else(|_| path.to_owned());
         let text = path.to_string_lossy();
         text.strip_prefix(r"\\?\").unwrap_or(&text).to_lowercase()
     };
